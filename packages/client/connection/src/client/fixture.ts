@@ -587,6 +587,22 @@ function buildAlphaLog(): SessionEvent[] {
   push({ type: 'step/end', data: { turn: 73, step: 0 } })
   push({ type: 'turn/end', data: { turn: 73, reason: { kind: 'completed' } } })
 
+  // Compaction is a separately billed provider request even though it does not
+  // create an assistant step. Keep fixture projection parity with token-meter.
+  push({
+    type: 'compaction/summary',
+    data: {
+      compactionId: 'fixture-compaction',
+      summary: text('fixture summary'),
+      shadowedRange: { start: 1, end: 1 },
+      shadowedSeqs: [1],
+      shadowedTokenCount: 10,
+      provider: 'deepseek-official',
+      model: 'deepseek-v4-flash',
+      usage: { inputTokens: 17, outputTokens: 3, cacheReadTokens: 11, cacheWriteTokens: 1 },
+    },
+  })
+
   const todoArgs = JSON.stringify({ todos: fixtureTodos })
   toolTurn(74, 'todo_write', todoArgs, 'Updated todo list: 1 pending, 2 in progress, 1 completed.')
   // The real tool appends the snapshot mid-execution — between tool/call and
@@ -817,8 +833,7 @@ interface FixtureTokenUsageProjection {
 }
 
 interface FixtureUsageSample {
-  turn: number
-  step: number
+  key: string
   usage: TokenUsage
 }
 
@@ -829,18 +844,25 @@ function usageSampleOf(event: SessionEvent): FixtureUsageSample | undefined {
     data: {
       turn?: number
       step?: number
+      compactionId?: string
       usage?: TokenUsage
       chunk?: { type?: string; usage?: TokenUsage }
     }
   }
   const usage = item.type === 'assistant/chunk' && item.data.chunk?.type === 'usage'
     ? item.data.chunk.usage
-    : item.type === 'assistant/message'
+    : item.type === 'assistant/message' || item.type === 'compaction/summary'
       ? item.data.usage
       : undefined
-  return usage === undefined || item.data.turn === undefined || item.data.step === undefined
+  if (usage === undefined) return undefined
+  if (item.type === 'compaction/summary') {
+    return item.data.compactionId === undefined
+      ? undefined
+      : { key: `compaction:${item.data.compactionId}`, usage }
+  }
+  return item.data.turn === undefined || item.data.step === undefined
     ? undefined
-    : { turn: item.data.turn, step: item.data.step, usage }
+    : { key: `step:${item.data.turn}:${item.data.step}`, usage }
 }
 
 /** Fixture parallel of token-meter's last-sample-replacing usage projection. */
@@ -851,12 +873,12 @@ function tokenUsageOf(log: readonly SessionEvent[]): FixtureTokenUsageProjection
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
   }
-  let last: {
-    turn: number
-    step: number
-    buckets: FixtureTokenUsageProjection
-  } | null = null
+  let last: { key: string; buckets: FixtureTokenUsageProjection } | null = null
   for (const event of log) {
+    if ((event as { type: string }).type === 'llm/retry-started') {
+      last = null
+      continue
+    }
     const sample = usageSampleOf(event)
     if (sample === undefined) continue
     const buckets: FixtureTokenUsageProjection = {
@@ -865,14 +887,12 @@ function tokenUsageOf(log: readonly SessionEvent[]): FixtureTokenUsageProjection
       cacheReadTokens: sample.usage.cacheReadTokens ?? 0,
       cacheWriteTokens: sample.usage.cacheWriteTokens ?? 0,
     }
-    const previous = last?.turn === sample.turn && last.step === sample.step
-      ? last.buckets
-      : undefined
+    const previous = last?.key === sample.key ? last.buckets : undefined
     totals.uncachedInputTokens += buckets.uncachedInputTokens - (previous?.uncachedInputTokens ?? 0)
     totals.outputTokens += buckets.outputTokens - (previous?.outputTokens ?? 0)
     totals.cacheReadTokens += buckets.cacheReadTokens - (previous?.cacheReadTokens ?? 0)
     totals.cacheWriteTokens += buckets.cacheWriteTokens - (previous?.cacheWriteTokens ?? 0)
-    last = { turn: sample.turn, step: sample.step, buckets }
+    last = { key: sample.key, buckets }
   }
   return totals
 }
@@ -881,6 +901,7 @@ function tokenUsageOf(log: readonly SessionEvent[]): FixtureTokenUsageProjection
 function sessionStatsOf(log: readonly SessionEvent[]): {
   turns: number
   steps: number
+  retries: number
   llmMs: number
   toolMs: number
   ttftMs: number
@@ -888,11 +909,17 @@ function sessionStatsOf(log: readonly SessionEvent[]): {
   decodeMs: number
   decodeTokens: number
 } {
-  const value = { turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0 }
+  const value = { turns: 0, steps: 0, retries: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0 }
   let lastTurn: number | null = null
   let openStep: { turn: number; step: number; startTime: number; firstTokenTime: number | null } | null = null
   const pendingCalls = new Map<string, number>()
   for (const event of log) {
+    // The fixture's client-only project intentionally does not import the Host
+    // retry plugin; keep this merge-extensible event check structural.
+    if ((event as { type: string }).type === 'llm/retry-started') {
+      value.retries += 1
+      continue
+    }
     switch (event.type) {
       case 'step/start':
         openStep = { turn: event.data.turn, step: event.data.step, startTime: event.time, firstTokenTime: null }
@@ -1032,6 +1059,7 @@ function contextPressureOf(
 ): { pressureTokens?: number; contextWindow?: number } {
   let pressureTokens: number | undefined
   for (const event of log) {
+    if ((event as { type: string }).type === 'compaction/summary') continue
     const sample = usageSampleOf(event)
     if (sample === undefined) continue
     pressureTokens = sample.usage.inputTokens
@@ -1088,10 +1116,16 @@ function projectionFramesOf(id: SessionId, log: readonly SessionEvent[], event: 
   const frames: Extract<MuxFrame, { type: 'session/projection' }>[] = []
   // One usage sample advances both token-meter units.
   if (usageSampleOf(event) !== undefined) {
-    frames.push(
-      { type: 'session/projection', sessionId: id, key: 'tokenUsage', value: tokenUsageOf(log), seq: event.seq },
-      { type: 'session/projection', sessionId: id, key: 'contextPressure', value: contextPressureOf(log), seq: event.seq },
-    )
+    frames.push({
+      type: 'session/projection', sessionId: id, key: 'tokenUsage', value: tokenUsageOf(log), seq: event.seq,
+    })
+    // Compaction usage is billed but belongs to the summarizer request, not the
+    // main model's current context-occupancy sample.
+    if (type !== 'compaction/summary') {
+      frames.push({
+        type: 'session/projection', sessionId: id, key: 'contextPressure', value: contextPressureOf(log), seq: event.seq,
+      })
+    }
   }
   if (type === 'request/context') {
     frames.push({
@@ -1116,7 +1150,7 @@ function projectionFramesOf(id: SessionId, log: readonly SessionEvent[], event: 
   }
   // The stats fold's view advances on message assembly and tool settlement
   // (wall times) and on step close (counts).
-  if (type === 'assistant/message' || type === 'tool/result' || type === 'step/end') {
+  if (type === 'assistant/message' || type === 'tool/result' || type === 'step/end' || type === 'llm/retry-started') {
     frames.push({
       type: 'session/projection',
       sessionId: id,
@@ -1941,7 +1975,12 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
   /** Force-enders for currently open stream generators (timing hook: simulated connection loss). */
   const streamBreakers = new Set<() => void>()
   /** Retry scenarios opened by timing hooks and completed in a later browser assertion phase. */
-  const retryScenarios = new Map<SessionId, { turn: number; stepStarted: boolean }>()
+  const retryScenarios = new Map<SessionId, {
+    turn: number
+    stepStarted: boolean
+    retryId: string
+    retry: number
+  }>()
   /** The single opt-in browser stress producer; normal fixture journeys never start it. */
   let activeReasoningChunkStorm: ReasoningChunkStormState | null = null
 
@@ -2052,13 +2091,21 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       const sessionId = sid(id)
       const turn = nextTurn.get(sessionId) ?? 0
       nextTurn.set(sessionId, turn + 1)
-      retryScenarios.set(sessionId, { turn, stepStarted: true })
+      retryScenarios.set(sessionId, {
+        turn,
+        stepStarted: true,
+        retryId: `fixture-retry-${String(turn)}`,
+        retry: 0,
+      })
       setRunning(sessionId, true)
       append(sessionId, { type: 'turn/start', data: { turn } })
       append(sessionId, { type: 'user/message', surfaceOp: 'append', data: { content: text('请重试这个请求'), source: { kind: 'user' } } })
       append(sessionId, { type: 'step/start', data: { turn, step: 1 } })
       append(sessionId, { type: 'assistant/chunk', data: { turn, step: 1, chunk: { type: 'block-start', index: 0, blockType: 'text' } } })
       append(sessionId, { type: 'assistant/chunk', data: { turn, step: 1, chunk: { type: 'text-delta', index: 0, text: '应撤回的半截回复' } } })
+      append(sessionId, { type: 'assistant/chunk', data: {
+        turn, step: 1, chunk: { type: 'usage', usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 5 } },
+      } })
     },
     /** Record one retry decision; the next attempt remains in the same step. */
     scheduleModelRetry(id: string, retry = 1, delayMs = 450): void {
@@ -2074,11 +2121,12 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       append(sessionId, {
         type: 'llm/retry',
         data: {
-          turn: scenario.turn, step: 1,
+          retryId: scenario.retryId, turn: scenario.turn, step: 1,
           provider: 'fixture', mode: 'normal', policyKey: 'fixture-normal',
           retry, maxRetries: 2, delayMs, failure,
         },
       })
+      scenario.retry = retry
       scenario.stepStarted = false
     },
     /** Record one retry decision, then cancel its source turn before the retry starts. */
@@ -2090,7 +2138,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       append(sessionId, {
         type: 'llm/retry',
         data: {
-          turn: scenario.turn, step: 1,
+          retryId: scenario.retryId, turn: scenario.turn, step: 1,
           provider: 'fixture', mode: 'normal', policyKey: 'fixture-normal',
           retry: 1, maxRetries: 2, delayMs, failure,
         },
@@ -2107,6 +2155,9 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       const scenario = retryScenarios.get(sessionId)
       if (scenario === undefined) throw new Error(`fixture: no model retry scenario for ${id}`)
       retryScenarios.delete(sessionId)
+      append(sessionId, { type: 'llm/retry-started', data: {
+        retryId: scenario.retryId, turn: scenario.turn, step: 1, retry: scenario.retry,
+      } })
       append(sessionId, { type: 'assistant/chunk', data: {
         turn: scenario.turn,
         step: 1,
@@ -2119,6 +2170,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
           turn: scenario.turn,
           step: 1,
           message: assistantMessage(text('重试后的完整回复')),
+          usage: { inputTokens: 12, outputTokens: 4, cacheReadTokens: 7, cacheWriteTokens: 1 },
         },
       })
       append(sessionId, { type: 'step/end', data: { turn: scenario.turn, step: 1 } })

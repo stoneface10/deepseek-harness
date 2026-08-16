@@ -24,6 +24,8 @@ export interface SessionStatsProjection {
   turns: number
   /** Closed steps (`step/end` events) — completed, failed, and cancelled steps alike. */
   steps: number
+  /** Provider-policy retry attempts (`llm/retry-started`), each of which repeats a full request. */
+  retries: number
   /** Summed model wall time (`step/start` → `assistant/message`) over steps that assembled a message. */
   llmMs: number
   /** Summed tool wall time over `tool/call` → `tool/result` pairs matched by callId. */

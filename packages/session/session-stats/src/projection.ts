@@ -14,7 +14,7 @@
  * (`deriveStats` in dsh-client-ui-conversation, that fold's whole-window
  * fallback role): model time is `step/start` → `assistant/message`, first
  * token is the first non-empty delta chunk and survives an in-step
- * `llm/retry`, decode spans first token → assembled message on steps that
+ * `llm/retry-started`, decode spans first token → assembled message on steps that
  * also report output tokens, and tool time pairs `tool/call` → `tool/result`
  * by callId. A cancelled step assembles no message, so its partial stream
  * time stays uncounted in every time figure — matching the window, which
@@ -33,6 +33,8 @@ interface SessionStatsTotals {
   turns: number
   /** Closed steps so far. */
   steps: number
+  /** Provider-policy retry attempts started so far. */
+  retries: number
   /** Summed model wall time over message-assembling steps, ms. */
   llmMs: number
   /** Summed matched tool call→result wall time, ms. */
@@ -65,6 +67,7 @@ interface SessionStatsState extends SessionStatsTotals {
 const sessionStatsSchema = z.object({
   turns: z.number().int().nonnegative(),
   steps: z.number().int().nonnegative(),
+  retries: z.number().int().nonnegative(),
   llmMs: z.number().nonnegative(),
   toolMs: z.number().nonnegative(),
   ttftMs: z.number().nonnegative(),
@@ -92,6 +95,7 @@ export const sessionStatsProjectionDefinition: ProjectionDefinition<'sessionStat
   init: () => ({
     turns: 0,
     steps: 0,
+    retries: 0,
     llmMs: 0,
     toolMs: 0,
     ttftMs: 0,
@@ -103,6 +107,12 @@ export const sessionStatsProjectionDefinition: ProjectionDefinition<'sessionStat
     pendingCalls: {},
   }),
   apply: (state, event) => {
+    // `llm/retry-started` is a merge-extensible optional-plugin event. Count
+    // only attempts that actually start; cancellation during backoff leaves a
+    // scheduled `llm/retry` but consumes no repeated model request.
+    if ((event as { type: string }).type === 'llm/retry-started') {
+      return { ...state, retries: state.retries + 1 }
+    }
     // Every uninteresting event returns the same reference (Object.is gates the change feed).
     switch (event.type) {
       case 'step/start':
@@ -172,6 +182,7 @@ export const sessionStatsProjectionDefinition: ProjectionDefinition<'sessionStat
   view: state => ({
     turns: state.turns,
     steps: state.steps,
+    retries: state.retries,
     llmMs: state.llmMs,
     toolMs: state.toolMs,
     ttftMs: state.ttftMs,
@@ -179,5 +190,5 @@ export const sessionStatsProjectionDefinition: ProjectionDefinition<'sessionStat
     decodeMs: state.decodeMs,
     decodeTokens: state.decodeTokens,
   }),
-  stateVersion: 1,
+  stateVersion: 2,
 }

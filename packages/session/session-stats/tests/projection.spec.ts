@@ -50,7 +50,7 @@ function appendEmptyAssistantMessage(session: Session, turn: number, step: numbe
 /** The all-zero projection value plus overrides, for exact fold expectations. */
 function totals(overrides: Partial<SessionStatsProjection> = {}): SessionStatsProjection {
   return {
-    turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
+    turns: 0, steps: 0, retries: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
     ...overrides,
   }
 }
@@ -183,11 +183,20 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     expect(fold([
       at(1_000, 'step/start', { turn: 1, step: 1 }),
       at(1_200, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'reasoning-delta', index: 0, text: 'x' } }),
-      at(2_000, 'llm/retry', { turn: 1, step: 1 }),
+      at(1_900, 'llm/retry', { turn: 1, step: 1 }),
+      at(2_000, 'llm/retry-started', { turn: 1, step: 1 }),
       at(3_000, 'assistant/chunk', { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'y' } }),
       at(5_000, 'assistant/message', { turn: 1, step: 1, message }),
       at(5_100, 'step/end', { turn: 1, step: 1 }),
-    ])).toEqual(totals({ turns: 1, steps: 1, llmMs: 4_000, ttftMs: 200, ttftSteps: 1 }))
+    ])).toEqual(totals({ turns: 1, steps: 1, retries: 1, llmMs: 4_000, ttftMs: 200, ttftSteps: 1 }))
+  })
+
+  it('does not count a retry scheduled but cancelled during backoff', () => {
+    expect(fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      at(1_500, 'llm/retry', { turn: 1, step: 1 }),
+      at(1_600, 'step/end', { turn: 1, step: 1 }),
+    ])).toEqual(totals({ turns: 1, steps: 1 }))
   })
 
   it('ignores empty deltas, non-token chunks, and chunks outside the open step', () => {
