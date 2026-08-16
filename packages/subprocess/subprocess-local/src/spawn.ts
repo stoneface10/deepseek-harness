@@ -7,7 +7,7 @@
  * @module dsh-subprocess-local/spawn
  */
 
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { randomBytes } from 'node:crypto'
 import { closeSync, mkdtempSync, openSync, unlinkSync, writeSync } from 'node:fs'
@@ -50,6 +50,8 @@ export function childEnv(extra?: Readonly<NodeJS.ProcessEnv>): NodeJS.ProcessEnv
 export interface SpawnInternals {
   /** Directory for spill files (defaults to the OS temp dir). */
   spillDir?: string
+  /** Process constructor override for spawn-option unit tests. */
+  spawn?: typeof nodeSpawn
   /** Windows tree-termination runner (defaults to `taskkill /PID <pid> /T /F`). */
   taskkill?: (pid: number) => void
   /** Host platform override for signalling decisions. */
@@ -347,7 +349,7 @@ export function spawnSubprocess(spec: SubprocessSpawnSpec, internals: SpawnInter
   const stdinMode = spec.stdio.stdin
 
   const env = childEnv(spec.env)
-  const child = spawn(program, args, {
+  const child = (internals.spawn ?? nodeSpawn)(program, args, {
     cwd: spec.cwd,
     env,
     stdio: [
@@ -355,8 +357,14 @@ export function spawnSubprocess(spec: SubprocessSpawnSpec, internals: SpawnInter
       outMode === 'inherit' ? 'inherit' : 'pipe',
       errMode === 'inherit' ? 'inherit' : 'pipe',
     ],
+    // A background Windows host (PM2/service) otherwise asks the configured
+    // default terminal to surface one window per tool runner. This unrestricted
+    // outer spawn can use Node's hidden-window path safely; the restricted-token
+    // inner spawn owns its separate STARTUPINFO/SW_HIDE handling.
+    windowsHide: platform === 'win32',
     // `detached` gives teardown a tree root on POSIX (its own process group);
-    // Windows terminates by root pid through taskkill /T instead.
+    // Windows terminates by root pid through taskkill /T instead. Keeping it
+    // false also avoids Node's known detached+windowsHide incompatibility.
     detached: platform !== 'win32',
   })
 
