@@ -11,8 +11,8 @@ import { foldSurfaceProjection } from './surface-projection.ts'
 import type { ShadowPriceClaim } from './surface-projection.ts'
 
 interface UsageSample {
-  turn: number
-  step: number
+  /** Request identity: one agent step or one compaction summary request. */
+  key: string
   buckets: TokenUsageProjection
 }
 
@@ -98,11 +98,12 @@ interface ContextPressureState {
  * Token-meter's session projection unit.
  *
  * Usage chunks provide an early sample that survives a later request failure;
- * an assistant message provides the final sample for the same turn/step. A
- * repeated sample replaces that step's earlier value instead of double
- * counting it. The single `last` slot relies on the session-log invariant
- * that usage reports for one turn/step are adjacent: once a later step begins,
- * a legal log never reports usage for an earlier step again.
+ * an assistant message provides the final sample for the same turn/step, and a
+ * compaction summary accounts for its separate summarization request. A repeated
+ * sample replaces the same request's earlier value instead of double counting.
+ * The single `last` slot relies on the session-log invariant that usage reports
+ * for one request are adjacent: once a later request begins, a legal log never
+ * reports usage for an earlier request again.
  */
 export const tokenUsageProjectionDefinition:
 ProjectionDefinition<'tokenUsage', TokenUsageState> = {
@@ -110,33 +111,43 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
   schema: projectionSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
   apply: (state, event) => {
-    let turn: number
-    let step: number
+    if ((event as { type: string }).type === 'llm/retry-started') {
+      // A retry is another provider request inside the same agent step. Break
+      // replacement adjacency so usage from the failed attempt stays billed
+      // and the next attempt is accumulated independently.
+      return state.last === null ? state : { ...state, last: null }
+    }
+    let key: string
     let usage: TokenUsage
     if (event.type === 'assistant/chunk' && event.data.chunk.type === 'usage') {
-      ;({ turn, step } = event.data)
+      key = `step:${event.data.turn}:${event.data.step}`
       usage = event.data.chunk.usage
     } else if (event.type === 'assistant/message' && event.data.usage !== undefined) {
-      ;({ turn, step, usage } = event.data)
+      key = `step:${event.data.turn}:${event.data.step}`
+      usage = event.data.usage
+    } else if (event.type === 'compaction/summary' && event.data.usage !== undefined) {
+      // Summarization is a separately billed provider request. It is not an
+      // assistant step, but omitting it makes long-session totals look cheaper
+      // precisely when compaction runs.
+      key = `compaction:${event.data.compactionId}`
+      usage = event.data.usage
     } else {
       return state
     }
 
     const buckets = bucketsFrom(usage)
-    const previous = state.last !== null
-      && state.last.turn === turn
-      && state.last.step === step
+    const previous = state.last !== null && state.last.key === key
       ? state.last.buckets
       : undefined
     if (previous !== undefined && bucketsEqual(previous, buckets)) return state
 
     return {
       totals: addReplacing(state.totals, previous, buckets),
-      last: { turn, step, buckets },
+      last: { key, buckets },
     }
   },
   view: state => state.totals,
-  stateVersion: 1,
+  stateVersion: 2,
 }
 
 /**

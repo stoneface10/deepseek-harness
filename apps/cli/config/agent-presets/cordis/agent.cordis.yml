@@ -177,6 +177,7 @@
         provider: spawn
         toolName: subagent
         backgroundMode: continuable
+        maxDepth: 2
 
     - id: tool-subagent-fork
       name: '@deepseek-ai/dsh-tool-subagent'
@@ -184,6 +185,7 @@
         provider: fork
         toolName: subagent_fork
         backgroundMode: continuable
+        maxDepth: 2
 
     # Product providers are host-plane singletons. Copy this preset, then
     # remove `disabled` from either ordinary tool row to expose that product

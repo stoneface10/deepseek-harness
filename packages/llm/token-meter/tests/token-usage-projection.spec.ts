@@ -45,6 +45,13 @@ function usageChunk(
   }).seq
 }
 
+function appendExtensionEvent(session: Session, type: string, data: unknown): void {
+  const extensible = session as unknown as {
+    append(eventType: string, eventData: unknown): unknown
+  }
+  extensible.append(type, data)
+}
+
 function finalUsage(
   session: Session,
   usage: TokenUsage,
@@ -76,7 +83,13 @@ const projected = (ctx: Context, session: Session): TokenUsageProjection => {
  * replaced span from the measurement service's own nodes and log the
  * shadow-price event directly before the replace.
  */
-function appendSummaryMeter(ctx: Context, session: Session, start: number, end: number): void {
+function appendSummaryMeter(
+  ctx: Context,
+  session: Session,
+  start: number,
+  end: number,
+  usage?: TokenUsage,
+): void {
   const nodes = ctx.tokenMeter.measure(session).nodes
   const startIdx = nodes.findIndex(node => node.seq === start)
   const endIdx = nodes.findIndex(node => node.seq === end)
@@ -89,6 +102,7 @@ function appendSummaryMeter(ctx: Context, session: Session, start: number, end: 
     shadowedTokenCount: shadowed.reduce((total, node) => total + node.tokens, 0),
     provider: 'mock',
     model: 'mock',
+    ...usage === undefined ? {} : { usage },
   })
 }
 
@@ -143,6 +157,32 @@ describe('tokenUsage session projection', () => {
       uncachedInputTokens: 14,
       outputTokens: 5,
       cacheReadTokens: 8,
+      cacheWriteTokens: 1,
+    })
+  })
+
+  it('accumulates failed-attempt and successful-retry usage within one step', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    usageChunk(session, { inputTokens: 10, outputTokens: 2, cacheReadTokens: 5 }, 1, 1)
+    appendExtensionEvent(session, 'llm/retry-started', { retryId: 'retry-1', turn: 1, step: 1, retry: 1 })
+    const source = usageChunk(session, {
+      inputTokens: 12,
+      outputTokens: 4,
+      cacheReadTokens: 7,
+      cacheWriteTokens: 1,
+    }, 1, 1)
+    finalUsage(session, {
+      inputTokens: 12,
+      outputTokens: 4,
+      cacheReadTokens: 7,
+      cacheWriteTokens: 1,
+    }, 1, 1, [source])
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 22,
+      outputTokens: 6,
+      cacheReadTokens: 12,
       cacheWriteTokens: 1,
     })
   })
@@ -220,6 +260,30 @@ describe('tokenUsage session projection', () => {
       outputTokens: 3,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+    })
+  })
+
+  it('includes a compaction summarization request in whole-session usage totals', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    const source = usageChunk(session, { inputTokens: 12, outputTokens: 3, cacheReadTokens: 8 }, 1, 1)
+    finalUsage(session, { inputTokens: 12, outputTokens: 3, cacheReadTokens: 8 }, 1, 1, [source])
+    const before = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'compact me' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    appendSummaryMeter(ctx, session, before.seq, before.seq, {
+      inputTokens: 20,
+      outputTokens: 5,
+      cacheReadTokens: 10,
+      cacheWriteTokens: 2,
+    })
+
+    expect(projected(ctx, session)).toEqual({
+      uncachedInputTokens: 32,
+      outputTokens: 8,
+      cacheReadTokens: 18,
+      cacheWriteTokens: 2,
     })
   })
 
