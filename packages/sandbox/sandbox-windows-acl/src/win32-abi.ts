@@ -134,6 +134,10 @@ export const SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3 // == OBJECT_INHERIT_ACE |
 
 // ---- winbase.h -------------------------------------------------------------
 
+/** STARTF_USESHOWWINDOW: STARTUPINFOW wShowWindow controls the initial console-host visibility. */
+export const STARTF_USESHOWWINDOW = 0x00000001
+/** SW_HIDE: create the console session without presenting its host window. */
+export const SW_HIDE = 0
 /**
  * STARTF_USESTDHANDLES: STARTUPINFOW dwFlags — the child uses the hStd*
  * handles, required because Node clears stdio inheritability at startup.

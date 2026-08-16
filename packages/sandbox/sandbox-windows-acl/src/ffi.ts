@@ -43,6 +43,8 @@ type Ptr = ReturnType<typeof koffi.pointer>
 export interface StartupInfoInput {
   cb: number
   dwFlags: number
+  /** Initial show state when STARTF_USESHOWWINDOW is present (SW_HIDE for background tool processes). */
+  wShowWindow?: number
   hStdInput: NativePtr
   hStdOutput: NativePtr
   hStdError: NativePtr

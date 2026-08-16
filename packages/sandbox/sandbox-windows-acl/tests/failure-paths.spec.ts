@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import koffi from 'koffi'
 
-import { PROCESS_INFORMATION, getTempPath } from '../src/ffi.ts'
+import { PROCESS_INFORMATION, STARTUPINFOW, getTempPath } from '../src/ffi.ts'
 import type { NativePtr, Win32Bindings } from '../src/ffi.ts'
 import { Win32Error } from '../src/errors.ts'
 import { drainPipe, spawnSandboxed, spawnSandboxedInherited, waitForExit } from '../src/spawn.ts'
@@ -71,6 +71,28 @@ function resumeFailureApi(): { api: Win32Bindings; closed: bigint[]; closeHandle
 describe('spawn failure paths close their handles', () => {
   // A dummy token value; the stubbed spawn never reads it.
   const token = 1n as NativePtr
+
+  it('requests SW_HIDE without using a console-isolation creation flag on both spawn paths', () => {
+    const piped = pipeFailureApi()
+    expect(() => spawnSandboxed(piped.api, token, { command: 'probe.exe', args: [], cwd: 'C:\\' })).toThrow()
+    const pipedCall = (piped.api.createProcessAsUserW as ReturnType<typeof vi.fn>).mock.calls[0]
+    const pipedStartup = koffi.decode(pipedCall?.[9] as NativePtr, STARTUPINFOW) as { dwFlags: number; wShowWindow: number }
+    expect(pipedStartup).toMatchObject({
+      dwFlags: abi.STARTF_USESTDHANDLES | abi.STARTF_USESHOWWINDOW,
+      wShowWindow: abi.SW_HIDE,
+    })
+    expect(pipedCall?.[6]).toBe(0)
+
+    const inherited = resumeFailureApi()
+    expect(() => spawnSandboxedInherited(inherited.api, token, { command: 'probe.exe', args: [], cwd: 'C:\\' })).toThrow()
+    const inheritedCall = (inherited.api.createProcessAsUserW as ReturnType<typeof vi.fn>).mock.calls[0]
+    const inheritedStartup = koffi.decode(inheritedCall?.[9] as NativePtr, STARTUPINFOW) as { dwFlags: number; wShowWindow: number }
+    expect(inheritedStartup).toMatchObject({
+      dwFlags: abi.STARTF_USESTDHANDLES | abi.STARTF_USESHOWWINDOW,
+      wShowWindow: abi.SW_HIDE,
+    })
+    expect(inheritedCall?.[6]).toBe(abi.CREATE_SUSPENDED)
+  })
 
   it('spawnSandboxed closes all six pipe handles before throwing when CreateProcessAsUserW fails', () => {
     const { api, closed, closeHandle } = pipeFailureApi()
