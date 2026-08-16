@@ -166,7 +166,7 @@ describe('createFixtureApi', () => {
         },
         // Session-stats unit composed: no figure accrues on the empty log.
         sessionStats: {
-          turns: 0, steps: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
+          turns: 0, steps: 0, retries: 0, llmMs: 0, toolMs: 0, ttftMs: 0, ttftSteps: 0, decodeMs: 0, decodeTokens: 0,
         },
         imageLimits: {
           maxImageBytes: 5 * 1024 * 1024,
@@ -886,6 +886,18 @@ describe('createFixtureApi', () => {
       for await (const envelope of api.events.mux(req({}), abort.signal)) seen.push(envelope.payload)
     })()
     await new Promise(resolve => setTimeout(resolve, 10))
+    const baselineToken = seen.findLast((frame): frame is Extract<MuxFrame, { type: 'session/projection' }> =>
+      frame.type === 'session/projection' && frame.key === 'tokenUsage')
+    if (baselineToken === undefined) throw new Error('missing fixture token baseline')
+    const beforeUsage = baselineToken.value as {
+      uncachedInputTokens: number
+      outputTokens: number
+      cacheReadTokens: number
+      cacheWriteTokens: number
+    }
+    // Every assistant fixture sample writes either 0 or 4 cache tokens; the
+    // remainder pins the separately billed compaction summary's +1.
+    expect(beforeUsage.cacheWriteTokens % 4).toBe(1)
     hooks.appendSilent('fx-alpha', '静默丢帧')
     hooks.appendUser('fx-alpha', '正常直播')
     hooks.appendTitle('fx-alpha', 'Fixture 修订标题')
@@ -903,6 +915,19 @@ describe('createFixtureApi', () => {
         && f.event.data.reason.kind === 'aborted')).toBe(true)
       expect(seen.some(f => f.type === 'session/projection' && f.key === 'title' && f.value === 'Fixture 修订标题')).toBe(true)
     })
+    const latestToken = seen.findLast((frame): frame is Extract<MuxFrame, { type: 'session/projection' }> =>
+      frame.type === 'session/projection' && frame.key === 'tokenUsage')
+    const latestStats = seen.findLast((frame): frame is Extract<MuxFrame, { type: 'session/projection' }> =>
+      frame.type === 'session/projection' && frame.key === 'sessionStats')
+    if (latestToken === undefined || latestStats === undefined) throw new Error('missing retry projections')
+    expect(latestToken.value).toMatchObject({
+      uncachedInputTokens: beforeUsage.uncachedInputTokens + 32,
+      outputTokens: beforeUsage.outputTokens + 8,
+      cacheReadTokens: beforeUsage.cacheReadTokens + 17,
+      cacheWriteTokens: beforeUsage.cacheWriteTokens + 1,
+    })
+    // One retry started; the second was cancelled while still in backoff.
+    expect(latestStats.value).toMatchObject({ retries: 1 })
     expect(seen.some(f => f.type === 'session/event' && JSON.stringify(f.event.data).includes('静默丢帧'))).toBe(false)
     const rawTitleIndex = seen.findIndex(f => f.type === 'session/event' && (f.event as { type: string }).type === 'session/title')
     const titleControlIndex = seen.findIndex(f => f.type === 'session/projection' && f.key === 'title' && f.value === 'Fixture 修订标题')

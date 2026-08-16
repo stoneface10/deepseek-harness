@@ -17,6 +17,8 @@ import css from './StatsLine.module.css'
 interface WindowStats {
   turns: number
   steps: number
+  /** Model-request retries visible in this window. */
+  retries: number
   /** Summed request wall time (step/start → assistant/message); 0 when no node carries timing. */
   llmMs: number
   /** Summed tool wall time (tool/call → tool/result); 0 when no pair is in-window. */
@@ -46,6 +48,7 @@ interface WindowStats {
 export function deriveStats(nodes: ConversationSnapshot['nodes']): WindowStats {
   const turns = new Set<number>()
   let steps = 0
+  let retries = 0
   let llmMs = 0
   let toolMs = 0
   let ttftMs = 0
@@ -53,6 +56,10 @@ export function deriveStats(nodes: ConversationSnapshot['nodes']): WindowStats {
   let decodeMs = 0
   let decodeTokens = 0
   for (const node of nodes) {
+    if (node.kind === 'model-retry') {
+      if (node.retryState === 'started') retries += 1
+      continue
+    }
     if (node.kind === 'tool-result') {
       if (node.callTime !== null) toolMs += Math.max(0, node.time - node.callTime)
       continue
@@ -73,7 +80,7 @@ export function deriveStats(nodes: ConversationSnapshot['nodes']): WindowStats {
       decodeTokens += reading.outputTokens
     }
   }
-  return { turns: turns.size, steps, llmMs, toolMs, ttftMs, ttftSteps, decodeMs, decodeTokens }
+  return { turns: turns.size, steps, retries, llmMs, toolMs, ttftMs, ttftSteps, decodeMs, decodeTokens }
 }
 
 /**
@@ -173,6 +180,7 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
   const groups: string[] = []
   if (stats.steps > 0) {
     groups.push(t('stats.counts', { turns: stats.turns, steps: stats.steps }))
+    if (stats.retries > 0) groups.push(t('stats.retries', { count: stats.retries }))
     const durations: string[] = []
     if (stats.llmMs > 0) durations.push(t('stats.llm', { duration: formatDuration(stats.llmMs) }))
     if (stats.toolMs > 0) durations.push(t('stats.toolCall', { duration: formatDuration(stats.toolMs) }))
@@ -200,6 +208,7 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
     if (cacheHit !== null) groups.push(t('stats.cacheHit', { percent: cacheHit }))
     groups.push(t('stats.tokens', {
       input: formatTokens(billedInputTokens(usage)),
+      uncached: formatTokens(usage.uncachedInputTokens),
       output: formatTokens(usage.outputTokens),
     }))
   }

@@ -316,6 +316,9 @@
         provider: spawn
         toolName: subagent
         backgroundMode: continuable
+        # Bound recursive fan-out: root -> child -> grandchild remains available,
+        # while a third nested delegation cannot multiply full-context requests.
+        maxDepth: 2
 
     # Fork stays one-shot: a continuable child's `report` tool and prompt
     # section precede the inherited history a fork exists to reuse; one-shot
@@ -327,6 +330,7 @@
         provider: fork
         toolName: subagent_fork
         backgroundMode: one-shot
+        maxDepth: 2
 
     # Optional direct-child return channel; absent from roots and one-shot agents.
     - id: tool-subagent-report
