@@ -271,6 +271,22 @@ describe('task admission and package contracts', () => {
       '--stdio',
     ])
     expect(codexAppServerArgv('linux')).toEqual(['codex', 'app-server', '--stdio'])
+    expect(codexAppServerArgv('win32', {
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'high',
+    })).toEqual([
+      'cmd.exe',
+      '/d',
+      '/s',
+      '/c',
+      'codex',
+      'app-server',
+      '--stdio',
+      '-c',
+      'model=gpt-5.6-terra',
+      '-c',
+      'model_reasoning_effort=high',
+    ])
   })
 
   it('accepts one or more text blocks and rejects empty or non-text tasks', () => {
@@ -304,6 +320,20 @@ describe('task admission and package contracts', () => {
     expect(ctx.subagents.list()).toEqual(['codex'])
     await fiber.dispose()
     expect(ctx.subagents.list()).toEqual([])
+
+    const routedFiber = await ctx.plugin(codex, {
+      providerName: 'codex-terra',
+      model: 'gpt-5.6-terra',
+      reasoningEffort: 'high',
+    })
+    expect(ctx.subagents.getProvider('codex-terra')).toMatchObject({
+      name: 'codex-terra',
+    })
+    expect(ctx.subagents.list()).toEqual(['codex-terra'])
+    await routedFiber.dispose()
+    expect(ctx.subagents.list()).toEqual([])
+    await expect(ctx.plugin(codex, { model: 'unsafe model & command' }))
+      .rejects.toThrow('model must be a shell-safe Codex model slug')
 
     for (const disposeGraceMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       await expect(ctx.plugin(codex, { disposeGraceMs }))
@@ -1023,10 +1053,13 @@ describe('run lifecycle and quiescence', () => {
       warnings.push(String(message))
     }) as typeof ctx.logger.warn
     await ctx.plugin(codex, {
+      providerName: 'codex-sol',
+      model: 'gpt-5.6-sol',
+      reasoningEffort: 'high',
       env: { OPENAI_API_KEY: 'fake' },
       disposeGraceMs: 25,
     })
-    const starting = ctx.subagents.start('codex', {
+    const starting = ctx.subagents.start('codex-sol', {
       prompt: [{ type: 'text', text: 'task' }],
       parent: fakeParent,
       signal: new AbortController().signal,
@@ -1041,6 +1074,10 @@ describe('run lifecycle and quiescence', () => {
     child.settle({ exitCode: 1, signal: null })
     await expect(run.result).resolves.toMatchObject({ stopReason: 'error' })
     expect(spawn).toHaveBeenCalledWith(expect.objectContaining({
+      argv: codexAppServerArgv(process.platform, {
+        model: 'gpt-5.6-sol',
+        reasoningEffort: 'high',
+      }),
       env: { OPENAI_API_KEY: 'fake' },
       graceMs: 25,
       cwd: process.cwd(),

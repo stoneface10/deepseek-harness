@@ -30,23 +30,33 @@ describe('Codex provider public Loader composition', () => {
     })
 
     expect(stderr).toBe('')
+    const descriptor = (name: string) => ({
+      name,
+      capabilities: {
+        outputSchema: false,
+        depthLimit: false,
+        toolFilter: false,
+        persona: false,
+      },
+      inheritsParentContext: false,
+    })
+    const tool = (name: string) => ({
+      name,
+      parameterNames: ['description', 'prompt'],
+      required: ['description', 'prompt'],
+    })
     expect(JSON.parse(stdout)).toEqual({
-      providers: ['codex'],
-      provider: {
-        name: 'codex',
-        capabilities: {
-          outputSchema: false,
-          depthLimit: false,
-          toolFilter: false,
-          persona: false,
-        },
-        inheritsParentContext: false,
-      },
-      tool: {
-        name: 'subagent_codex',
-        parameterNames: ['description', 'prompt'],
-        required: ['description', 'prompt'],
-      },
+      providers: ['codex-luna', 'codex-terra', 'codex-sol'],
+      providerDescriptors: [
+        descriptor('codex-luna'),
+        descriptor('codex-terra'),
+        descriptor('codex-sol'),
+      ],
+      tools: [
+        tool('subagent_codex_luna'),
+        tool('subagent_codex_terra'),
+        tool('subagent_codex_sol'),
+      ],
       starts: 0,
     })
   }, LOADER_SMOKE_TEST_TIMEOUT_MS)

@@ -23,27 +23,35 @@ const ctx = await boot(
 )
 
 try {
-  const provider = ctx.subagents.getProvider('codex')
-  if (provider === undefined) throw new Error('Codex provider was not registered')
-  const tool = ctx.tools.schemas().find(schema => schema.name === 'subagent_codex')
-  if (tool === undefined) throw new Error('subagent_codex tool was not registered')
-  const properties = tool.parameters.properties
-  if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
-    throw new Error('subagent_codex tool has invalid parameter properties')
-  }
-
-  process.stdout.write(`${JSON.stringify({
-    providers: ctx.subagents.list(),
-    provider: {
+  const providerNames = ['codex-luna', 'codex-terra', 'codex-sol']
+  const providers = providerNames.map((name) => {
+    const provider = ctx.subagents.getProvider(name)
+    if (provider === undefined) throw new Error(`${name} provider was not registered`)
+    return {
       name: provider.name,
       capabilities: provider.capabilities,
       inheritsParentContext: provider.inheritsParentContext,
-    },
-    tool: {
+    }
+  })
+  const toolNames = ['subagent_codex_luna', 'subagent_codex_terra', 'subagent_codex_sol']
+  const tools = toolNames.map((name) => {
+    const tool = ctx.tools.schemas().find(schema => schema.name === name)
+    if (tool === undefined) throw new Error(`${name} tool was not registered`)
+    const properties = tool.parameters.properties
+    if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+      throw new Error(`${name} tool has invalid parameter properties`)
+    }
+    return {
       name: tool.name,
       parameterNames: Object.keys(properties).sort(),
       required: tool.parameters.required,
-    },
+    }
+  })
+
+  process.stdout.write(`${JSON.stringify({
+    providers: ctx.subagents.list(),
+    providerDescriptors: providers,
+    tools,
     starts,
   })}\n`)
 } finally {
