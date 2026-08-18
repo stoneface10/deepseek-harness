@@ -23,14 +23,30 @@ const ctx = await boot(
 )
 
 try {
-  const provider = ctx.subagents.getProvider('codex')
-  if (provider === undefined) throw new Error('Codex provider was not registered')
-  const tool = ctx.tools.schemas().find(schema => schema.name === 'subagent_codex')
-  if (tool === undefined) throw new Error('subagent_codex tool was not registered')
-  const properties = tool.parameters.properties
-  if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
-    throw new Error('subagent_codex tool has invalid parameter properties')
-  }
+  const providerNames = ['codex-luna', 'codex-terra', 'codex-sol']
+  const providerDescriptors = providerNames.map((name) => {
+    const provider = ctx.subagents.getProvider(name)
+    if (provider === undefined) throw new Error(`${name} provider was not registered`)
+    return {
+      name: provider.name,
+      capabilities: provider.capabilities,
+      inheritsParentContext: provider.inheritsParentContext,
+    }
+  })
+  const toolNames = ['subagent_codex_luna', 'subagent_codex_terra', 'subagent_codex_sol']
+  const tools = toolNames.map((name) => {
+    const tool = ctx.tools.schemas().find(schema => schema.name === name)
+    if (tool === undefined) throw new Error(`${name} tool was not registered`)
+    const properties = tool.parameters.properties
+    if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+      throw new Error(`${name} tool has invalid parameter properties`)
+    }
+    return {
+      name: tool.name,
+      parameterNames: Object.keys(properties).sort(),
+      required: tool.parameters.required,
+    }
+  })
   const jobTools = ctx.tools.schemas()
     .map(schema => schema.name)
     .filter(name => name === 'job_kill' || name === 'job_list' || name === 'job_output')
@@ -38,16 +54,8 @@ try {
 
   process.stdout.write(`${JSON.stringify({
     providers: ctx.subagents.list(),
-    provider: {
-      name: provider.name,
-      capabilities: provider.capabilities,
-      inheritsParentContext: provider.inheritsParentContext,
-    },
-    tool: {
-      name: tool.name,
-      parameterNames: Object.keys(properties).sort(),
-      required: tool.parameters.required,
-    },
+    providerDescriptors,
+    tools,
     jobTools,
     starts,
   })}\n`)
